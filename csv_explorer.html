@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CSV Quick Explorer (Standalone)</title>
+  <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    :root{--primary:#1976d2}body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;margin:0;background:#fafafa;color:#222}
+    header{padding:16px 20px;background:#fff;border-bottom:1px solid #eee}h1{margin:0 0 6px;font-size:20px}
+    .container{padding:16px 20px}
+    .panel{background:#fff;border:1px solid #eee;border-radius:8px;padding:12px;box-shadow:0 1px 2px rgba(0,0,0,.03);margin-bottom:14px}
+    .row{display:flex;gap:12px;flex-wrap:wrap}
+    .row > *{flex:1 1 260px}
+    input,select{padding:8px;border:1px solid #ddd;border-radius:6px;width:100%}
+    .stats small{color:#666}
+    table{width:100%;border-collapse:collapse}
+    th,td{border-bottom:1px solid #f0f0f0;padding:6px;text-align:left}
+    thead th{background:#fafafa;position:sticky;top:0}
+    .table-wrap{max-height:50vh;overflow:auto}
+    .badge{display:inline-block;background:#eef3fd;color:#164ea0;border:1px solid #dbe6fd;border-radius:999px;padding:2px 8px;margin:2px 4px 2px 0;font-size:12px}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>CSV Quick Explorer (Standalone)</h1>
+    <p>Upload a CSV to see basic stats and a quick chart. No server needed.</p>
+  </header>
+  <div class="container">
+    <div class="panel">
+      <div class="row">
+        <div>
+          <label>Upload CSV</label>
+          <input id="file" type="file" accept=".csv" />
+        </div>
+        <div>
+          <label>Separator</label>
+          <input id="sep" value="," />
+        </div>
+        <div>
+          <label>Header Row?</label>
+          <select id="header"><option value="true" selected>Yes</option><option value="false">No</option></select>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel stats" id="stats" hidden></div>
+
+    <div class="panel" id="chart-controls" hidden>
+      <div class="row">
+        <div>
+          <label>Chart Type</label>
+          <select id="chart-type"><option>Line (over date)</option><option>Bar (by category)</option></select>
+        </div>
+        <div>
+          <label>Y (numeric)</label>
+          <select id="y-col"></select>
+        </div>
+        <div>
+          <label id="date-label">Date column</label>
+          <select id="date-col"></select>
+        </div>
+        <div>
+          <label id="cat-label">Category column</label>
+          <select id="cat-col"></select>
+        </div>
+      </div>
+      <canvas id="chart" height="120"></canvas>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin:6px 0">Preview</h3>
+      <div class="table-wrap"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div>
+    </div>
+  </div>
+
+<script>
+let data = []; let headers = []; let numCols = []; let dateCols = []; let catCols = []; let chart;
+const el = id => document.getElementById(id);
+function inferTypes(rows, headers){
+  numCols=[]; dateCols=[]; catCols=[];
+  const sample = rows.slice(0,200);
+  headers.forEach(h=>{
+    let nums=0, dates=0, nonEmpty=0; const uniq=new Set();
+    for(const r of sample){const v=r[h]; if(v!==''&&v!=null){nonEmpty++; uniq.add(v); const s=String(v).trim();
+      const n=parseFloat(String(s).replace(/,/g,'')); if(Number.isFinite(n)) nums++;
+      const d=Date.parse(s); if(!isNaN(d)) dates++; }}
+    if(nonEmpty && nums/nonEmpty>=0.7) numCols.push(h);
+    else if(nonEmpty && dates/nonEmpty>=0.5) dateCols.push(h);
+    else catCols.push(h);
+  });
+}
+function renderStats(){
+  const s=el('stats'); s.hidden=false;
+  const badges=headers.map(h=>`<span class="badge">${h}</span>`).join('');
+  s.innerHTML = `Rows: <b>${data.length}</b> &nbsp; Columns: <b>${headers.length}</b><br/>Columns: ${badges}`;
+}
+function renderPreview(){
+  const thead = el('thead'); const tbody = el('tbody');
+  thead.innerHTML = `<tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr>`;
+  tbody.innerHTML = '';
+  data.slice(0,200).forEach(row=>{
+    const tr = document.createElement('tr');
+    headers.forEach(h=>{const td=document.createElement('td'); td.textContent = row[h]??''; tr.appendChild(td);});
+    tbody.appendChild(tr);
+  });
+}
+function fillControls(){
+  el('chart-controls').hidden=false;
+  const y=el('y-col'), d=el('date-col'), c=el('cat-col');
+  y.innerHTML = numCols.map(h=>`<option>${h}</option>`).join('');
+  d.innerHTML = dateCols.map(h=>`<option>${h}</option>`).join('');
+  c.innerHTML = catCols.map(h=>`<option>${h}</option>`).join('');
+  el('date-label').style.display = el('chart-type').value.startsWith('Line') ? 'block':'none';
+  el('date-col').style.display = el('chart-type').value.startsWith('Line') ? 'block':'none';
+  el('cat-label').style.display = el('chart-type').value.startsWith('Bar') ? 'block':'none';
+  el('cat-col').style.display = el('chart-type').value.startsWith('Bar') ? 'block':'none';
+}
+function updateChart(){
+  const ctx = el('chart'); if(chart){chart.destroy();}
+  const type = el('chart-type').value; const y = el('y-col').value;
+  if(type.startsWith('Line')){
+    const dcol = el('date-col').value; if(!dcol){return}
+    const map = new Map();
+    data.forEach(r=>{const t = Date.parse(String(r[dcol]||'')); if(!isNaN(t)){const dt = new Date(t); const key = dt.toISOString().slice(0,10); const v=parseFloat(r[y])||0; map.set(key,(map.get(key)||0)+v);}});
+    const labels = Array.from(map.keys()).sort(); const values = labels.map(k=>map.get(k)||0);
+    chart = new Chart(ctx,{type:'line',data:{labels,datasets:[{label:y,data:values,borderColor:'#1976d2',backgroundColor:'rgba(25,118,210,.15)'}]}});
+  } else {
+    const ccol = el('cat-col').value; if(!ccol){return}
+    const map = new Map();
+    data.forEach(r=>{const k = String(r[ccol]||'').trim(); const v=parseFloat(r[y])||0; if(k) map.set(k,(map.get(k)||0)+v);});
+    const entries = Array.from(map.entries()).sort((a,b)=>b[1]-a[1]).slice(0,50);
+    chart = new Chart(ctx,{type:'bar',data:{labels:entries.map(e=>e[0]),datasets:[{label:y,data:entries.map(e=>e[1]),backgroundColor:'rgba(25,118,210,.6)'}]}});
+  }
+}
+
+el('chart-type').addEventListener('change', fillControls);
+['y-col','date-col','cat-col','chart-type'].forEach(id=>el(id).addEventListener('change', updateChart));
+
+el('file').addEventListener('change', (e)=>{
+  const file = e.target.files[0]; if(!file) return;
+  Papa.parse(file,{header: el('header').value==='true', delimiter: el('sep').value || ',', skipEmptyLines:true, dynamicTyping:true,
+    complete: (res)=>{
+      if(res.errors && res.errors.length){console.warn(res.errors.slice(0,3));}
+      if(res.meta && res.meta.fields){headers = res.meta.fields; data = res.data;} else { // no header
+        headers = res.data[0]; data = res.data.slice(1).map(r=>{const obj={}; headers.forEach((h,i)=>obj[h]=r[i]); return obj;});
+      }
+      inferTypes(data, headers); renderStats(); renderPreview(); fillControls(); updateChart();
+    },
+    error: (err)=>{alert('Failed to parse CSV: '+err)}
+  });
+});
+</script>
+</body>
+</html>
